@@ -20,43 +20,43 @@
 
     <ul class="nav-menu">
       <li class="nav-item">
-        <a href="#overview" class="nav-link active" data-target="section-overview">
+        <a href="#section-overview" class="nav-link active" data-target="section-overview">
           <span>📊</span>
           <span class="nav-text">Overview</span>
         </a>
       </li>
       <li class="nav-item">
-        <a href="#events" class="nav-link" data-target="section-events">
+        <a href="#section-events" class="nav-link" data-target="section-events">
           <span>⚡</span>
           <span class="nav-text">Live Events</span>
         </a>
       </li>
       <li class="nav-item">
-        <a href="#alerts" class="nav-link" data-target="section-alerts">
+        <a href="#section-alerts" class="nav-link" data-target="section-alerts">
           <span>🚨</span>
           <span class="nav-text">Anomaly Alerts</span>
         </a>
       </li>
       <li class="nav-item">
-        <a href="#alert-history" class="nav-link" data-target="section-alert-history">
+        <a href="#section-alert-history" class="nav-link" data-target="section-alert-history">
           <span>📜</span>
           <span class="nav-text">Alert History</span>
         </a>
       </li>
       <li class="nav-item">
-        <a href="#processes" class="nav-link" data-target="section-processes">
+        <a href="#section-processes" class="nav-link" data-target="section-processes">
           <span>⚙️</span>
           <span class="nav-text">Processes</span>
         </a>
       </li>
       <li class="nav-item">
-        <a href="#visualizations" class="nav-link" data-target="section-charts">
+        <a href="#section-charts" class="nav-link" data-target="section-charts">
           <span>📈</span>
           <span class="nav-text">Visualizations</span>
         </a>
       </li>
       <li class="nav-item">
-        <a href="#terminal" class="nav-link" data-target="section-terminal">
+        <a href="#section-terminal" class="nav-link" data-target="section-terminal">
           <span>🖥️</span>
           <span class="nav-text">Detector Controls</span>
         </a>
@@ -86,8 +86,8 @@
       <div class="dataset-select-wrap">
         <span style="color: var(--text-secondary);">Active Dataset:</span>
         <select class="dataset-picker" id="datasetPicker">
+          <option value="syscall_dataset.csv" selected>syscall_dataset.csv (Live eBPF Log)</option>
           <option value="gt_eval_dataset.csv">gt_eval_dataset.csv (Ground-Truth 13 Workloads)</option>
-          <option value="syscall_dataset.csv">syscall_dataset.csv (Live eBPF Log)</option>
           <option value="syscall_dataset_prev.csv">syscall_dataset_prev.csv (Historical Log)</option>
         </select>
         <button class="btn" id="btnRefresh" title="Force Refresh">🔄</button>

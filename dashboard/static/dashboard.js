@@ -38,6 +38,17 @@ const elBtnRefresh = document.getElementById('btnRefresh');
 const canvasDist = document.getElementById('canvasDistribution');
 const canvasTimeline = document.getElementById('canvasTimeline');
 const canvasTopProcs = document.getElementById('canvasTopProcs');
+const navLinks = document.querySelectorAll('.nav-link');
+
+function syncActiveNav() {
+  const targetId = window.location.hash.slice(1) || 'section-overview';
+  navLinks.forEach(link => {
+    link.classList.toggle('active', link.dataset.target === targetId);
+  });
+}
+
+window.addEventListener('hashchange', syncActiveNav);
+syncActiveNav();
 
 // Copy Command Helper
 window.copyCommand = function(elementId) {
@@ -175,20 +186,17 @@ function updateStatusUI(s) {
 
   // Dynamically ensure active dataset exists and is selected in picker
   if (s.dataset_file && elDatasetPicker) {
-    let exists = false;
-    for (let i = 0; i < elDatasetPicker.options.length; i++) {
-      if (elDatasetPicker.options[i].value === s.dataset_file || 
-          elDatasetPicker.options[i].value === s.dataset_path) {
-        exists = true;
-        break;
-      }
-    }
-    if (!exists) {
+    const activeOption = Array.from(elDatasetPicker.options).find(option =>
+      option.value === s.dataset_file || option.value === s.dataset_path
+    );
+    if (!activeOption) {
       const opt = document.createElement('option');
       opt.value = s.dataset_path || s.dataset_file;
       opt.text = `${s.dataset_file} (Active Target)`;
       elDatasetPicker.add(opt, 0);
-      elDatasetPicker.selectedIndex = 0;
+      elDatasetPicker.value = opt.value;
+    } else {
+      elDatasetPicker.value = activeOption.value;
     }
   }
 }

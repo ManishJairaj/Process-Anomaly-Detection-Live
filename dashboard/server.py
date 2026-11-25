@@ -841,8 +841,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
 def find_initial_dataset():
     candidates = [
-        os.path.join(PROJECT_DIR, "gt_eval_dataset.csv"),
         os.path.join(PROJECT_DIR, "syscall_dataset.csv"),
+        os.path.join(PROJECT_DIR, "gt_eval_dataset.csv"),
         os.path.join(PROJECT_DIR, "syscall_dataset_prev.csv")
     ]
     for c in candidates:
