@@ -95,6 +95,7 @@ BENIGN_WORKLOADS = [
 ]
 
 # Deviant sequences categorized by expected triage severity level
+# Each high-risk target now has multi-step progression sequences to demonstrate sequential high-risk progression!
 DEVIANT_WORKLOADS = [
     # --------------------------------------------------------------------------
     # CRITICAL SEVERITY (Privilege escalation, shell with net, code injection)
@@ -104,6 +105,11 @@ DEVIANT_WORKLOADS = [
         "proc": "reverse-shell",
         "pid": 8840,
         "seq": (41, 42, 59),           # socket -> connect -> execve
+        "steps": [
+            (41, 42, 0, 1.0000, "HIGH", "Socket creation and remote connect initiation"),
+            (42, 0, 1, 1.0000, "HIGH", "Channel I/O redirection handshake"),
+            (41, 42, 59, 1.0000, "CRITICAL", "Remote shell delivery (execve coupled with network connect)")
+        ],
         "score": 1.0000,
         "description": "Remote shell delivery (execve coupled with network connect)"
     },
@@ -112,6 +118,11 @@ DEVIANT_WORKLOADS = [
         "proc": "priv-esc-tool",
         "pid": 9120,
         "seq": (102, 105, 126),        # getuid -> setuid -> capset
+        "steps": [
+            (102, 105, 0, 1.0000, "HIGH", "UID manipulation attempt via setuid"),
+            (105, 117, 126, 1.0000, "CRITICAL", "Real/effective UID manipulation with capset"),
+            (102, 105, 126, 1.0000, "CRITICAL", "Privilege escalation (setuid + capset capability manipulation)")
+        ],
         "score": 1.0000,
         "description": "Privilege escalation (setuid + capset capability manipulation)"
     },
@@ -120,6 +131,11 @@ DEVIANT_WORKLOADS = [
         "proc": "mem-injector",
         "pid": 9450,
         "seq": (101, 9, 10),           # ptrace -> mmap -> mprotect
+        "steps": [
+            (101, 10, 0, 1.0000, "HIGH", "Process tracing attached via ptrace"),
+            (10, 9, 11, 1.0000, "HIGH", "Executable memory protection alteration (mprotect)"),
+            (101, 9, 10, 1.0000, "CRITICAL", "Process injection (ptrace combined with memory protection alteration)")
+        ],
         "score": 1.0000,
         "description": "Process injection (ptrace combined with memory protection alteration)"
     },
@@ -128,6 +144,11 @@ DEVIANT_WORKLOADS = [
         "proc": "container-escape",
         "pid": 9610,
         "seq": (165, 161, 155),        # mount -> chroot -> pivot_root
+        "steps": [
+            (165, 161, 0, 1.0000, "HIGH", "Root directory alteration via chroot"),
+            (161, 155, 165, 1.0000, "CRITICAL", "Mount and pivot namespace breakout attempt"),
+            (165, 161, 155, 1.0000, "CRITICAL", "Namespace / root pivot (chroot + pivot_root container breakout primitive)")
+        ],
         "score": 1.0000,
         "description": "Namespace / root pivot (chroot + pivot_root container breakout primitive)"
     },
@@ -140,6 +161,11 @@ DEVIANT_WORKLOADS = [
         "proc": "spawn-agent",
         "pid": 7210,
         "seq": (57, 56, 59),           # fork -> clone -> execve
+        "steps": [
+            (57, 56, 0, 1.0000, "HIGH", "Process fork and clone primitive"),
+            (56, 59, 1, 1.0000, "HIGH", "Child task clone execution"),
+            (57, 56, 59, 1.0000, "HIGH", "Process execution primitive (fork -> clone -> execve)")
+        ],
         "score": 1.0000,
         "description": "Process execution primitive (fork -> clone -> execve)"
     },
@@ -148,6 +174,11 @@ DEVIANT_WORKLOADS = [
         "proc": "recon-scanner",
         "pid": 7340,
         "seq": (41, 49, 50),           # socket -> bind -> listen
+        "steps": [
+            (41, 49, 0, 1.0000, "HIGH", "Network endpoint socket creation"),
+            (49, 50, 42, 1.0000, "HIGH", "Network socket port binding"),
+            (41, 49, 50, 1.0000, "HIGH", "Network primitive (socket -> bind -> listen port binding)")
+        ],
         "score": 1.0000,
         "description": "Network primitive (socket -> bind -> listen port binding)"
     },
@@ -156,6 +187,11 @@ DEVIANT_WORKLOADS = [
         "proc": "perm-tamper",
         "pid": 7560,
         "seq": (2, 90, 92),            # open -> chmod -> chown
+        "steps": [
+            (2, 90, 0, 1.0000, "HIGH", "File permission modification via chmod"),
+            (90, 92, 1, 1.0000, "HIGH", "File ownership transfer via chown"),
+            (2, 90, 92, 1.0000, "HIGH", "Permission alteration (chmod -> chown access modification)")
+        ],
         "score": 1.0000,
         "description": "Permission alteration (chmod -> chown access modification)"
     },
@@ -164,6 +200,11 @@ DEVIANT_WORKLOADS = [
         "proc": "proc-terminator",
         "pid": 7890,
         "seq": (62, 200, 234),         # kill -> tkill -> tgkill
+        "steps": [
+            (62, 200, 0, 1.0000, "HIGH", "Process termination signal delivery (kill)"),
+            (200, 234, 1, 1.0000, "HIGH", "Thread group termination signaling (tgkill)"),
+            (62, 200, 234, 1.0000, "HIGH", "Process termination signaling (kill -> tkill -> tgkill)")
+        ],
         "score": 1.0000,
         "description": "Process termination signaling (kill -> tkill -> tgkill)"
     },
@@ -280,12 +321,23 @@ def run_batch(csv_path: str, count: int, quiet: bool = False):
         emitted += 1
 
     # 2. All deviant anomalies covering CRITICAL, HIGH, MEDIUM, LOW
+    # For high-risk workloads, emit sequential attack steps to exercise consecutive progression
     for dev in DEVIANT_WORKLOADS:
-        s1, s2, s3 = dev["seq"]
-        emit_event(csv_path, dev["pid"], dev["proc"], s1, s2, s3, dev["score"], "SUSPICIOUS")
-        emitted += 1
-        if not quiet:
-            print(f"  -> Injected {dev['severity']:<8} Alert: {dev['proc']} (PID {dev['pid']}) -- {dev['description']}")
+        if "steps" in dev and len(dev["steps"]) >= 3:
+            # Emit multi-step sequential attack for this process
+            for step_nr, step in enumerate(dev["steps"], 1):
+                s1, s2, s3, sc, sev, desc = step
+                emit_event(csv_path, dev["pid"], dev["proc"], s1, s2, s3, sc, "SUSPICIOUS")
+                emitted += 1
+                if not quiet:
+                    print(f"  -> Injected {sev:<8} Step {step_nr}/3: {dev['proc']} (PID {dev['pid']}) -- {desc}")
+                time.sleep(0.05)
+        else:
+            s1, s2, s3 = dev["seq"]
+            emit_event(csv_path, dev["pid"], dev["proc"], s1, s2, s3, dev["score"], "SUSPICIOUS")
+            emitted += 1
+            if not quiet:
+                print(f"  -> Injected {dev['severity']:<8} Alert: {dev['proc']} (PID {dev['pid']}) -- {dev['description']}")
 
     if not quiet:
         print(f"[DEMO] Successfully wrote {emitted} events to {csv_path}.")
@@ -312,6 +364,8 @@ def run_stream(csv_path: str, rate: float, total_count: int, duration: float, qu
     events_sent = 0
     anomalies_sent = 0
     deviant_idx = 0
+    current_attack_step = 0
+    current_attack_target = None
 
     try:
         while True:
@@ -325,18 +379,37 @@ def run_stream(csv_path: str, rate: float, total_count: int, duration: float, qu
                     print(f"\n[DEMO] Event count limit ({total_count}) reached.")
                 break
 
-            # 80% benign background, 20% security anomaly
-            is_anomaly = (random.random() < 0.22) or (events_sent % 6 == 0 and anomalies_sent < len(DEVIANT_WORKLOADS))
+            # 70% benign background, 30% security anomaly / attack progression
+            is_anomaly = (random.random() < 0.35) or (current_attack_target is not None)
 
             if is_anomaly:
-                dev = DEVIANT_WORKLOADS[deviant_idx % len(DEVIANT_WORKLOADS)]
-                deviant_idx += 1
-                s1, s2, s3 = dev["seq"]
-                emit_event(csv_path, dev["pid"], dev["proc"], s1, s2, s3, dev["score"], "SUSPICIOUS")
-                events_sent += 1
-                anomalies_sent += 1
-                if not quiet:
-                    print(f"[{time.strftime('%H:%M:%S')}] [ALERT] {dev['severity']:<8} PID={dev['pid']:<5} {dev['proc']:<16} Seq=({s1},{s2},{s3}) Score={dev['score']:.4f}")
+                if current_attack_target is None:
+                    dev = DEVIANT_WORKLOADS[deviant_idx % len(DEVIANT_WORKLOADS)]
+                    deviant_idx += 1
+                    if "steps" in dev and len(dev["steps"]) >= 3:
+                        current_attack_target = dev
+                        current_attack_step = 0
+
+                if current_attack_target is not None:
+                    dev = current_attack_target
+                    step = dev["steps"][current_attack_step]
+                    s1, s2, s3, sc, sev, desc = step
+                    emit_event(csv_path, dev["pid"], dev["proc"], s1, s2, s3, sc, "SUSPICIOUS")
+                    events_sent += 1
+                    anomalies_sent += 1
+                    current_attack_step += 1
+                    if not quiet:
+                        print(f"[{time.strftime('%H:%M:%S')}] [ALERT] {sev:<8} PID={dev['pid']:<5} {dev['proc']:<16} Step={current_attack_step}/3 -- {desc}")
+                    if current_attack_step >= len(dev["steps"]):
+                        current_attack_target = None
+                        current_attack_step = 0
+                else:
+                    s1, s2, s3 = dev["seq"]
+                    emit_event(csv_path, dev["pid"], dev["proc"], s1, s2, s3, dev["score"], "SUSPICIOUS")
+                    events_sent += 1
+                    anomalies_sent += 1
+                    if not quiet:
+                        print(f"[{time.strftime('%H:%M:%S')}] [ALERT] {dev['severity']:<8} PID={dev['pid']:<5} {dev['proc']:<16} Seq=({s1},{s2},{s3}) Score={dev['score']:.4f}")
             else:
                 worker = random.choice(BENIGN_WORKLOADS)
                 seq_info = random.choice(worker["sequences"])

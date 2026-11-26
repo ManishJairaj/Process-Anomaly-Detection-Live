@@ -50,6 +50,12 @@
         </a>
       </li>
       <li class="nav-item">
+        <a href="#section-threat-prevention" class="nav-link" data-target="section-threat-prevention">
+          <span>🛡️</span>
+          <span class="nav-text">Threat Prevention</span>
+        </a>
+      </li>
+      <li class="nav-item">
         <a href="#section-charts" class="nav-link" data-target="section-charts">
           <span>📈</span>
           <span class="nav-text">Visualizations</span>
@@ -660,6 +666,128 @@
         </div>
       </section>
 
+      <!-- Section: Automated Threat Prevention (Sequential High-Risk Anomaly Detection & Prevention) -->
+      <section id="section-threat-prevention" class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>🛡️ Automated Threat Prevention</span>
+          </div>
+          <div style="display: flex; gap: 10px; align-items: center;">
+            <span class="panel-badge" id="threatStatusBadge" style="background: rgba(16, 185, 129, 0.2); color: var(--normal-green);">MONITORING ONLY</span>
+            <span class="panel-badge" id="threatModeBadge" style="background: rgba(245, 158, 11, 0.2); color: #f59e0b;">DRY-RUN (SIMULATED)</span>
+          </div>
+        </div>
+
+        <!-- Threat Prevention Metrics Grid -->
+        <div class="stats-grid" style="padding: 16px 20px 0 20px; margin-bottom: 0;">
+          <div class="stat-card">
+            <div class="stat-label">Active Threat Processes</div>
+            <div class="stat-value" id="valThreatActiveProcs">0</div>
+            <div class="stat-sub">Tracked sequential PIDs</div>
+          </div>
+          <div class="stat-card alert-card">
+            <div class="stat-label">Threshold Reached</div>
+            <div class="stat-value" id="valThreatThresholdReached">0</div>
+            <div class="stat-sub">&ge; Configured consecutive count</div>
+          </div>
+          <div class="stat-card" style="border-color: rgba(239, 68, 68, 0.4);">
+            <div class="stat-label">Suspended Processes</div>
+            <div class="stat-value" id="valThreatSuspended" style="color: var(--anomaly-red);">0</div>
+            <div class="stat-sub">Frozen via SIGSTOP</div>
+          </div>
+          <div class="stat-card" style="border-color: rgba(245, 158, 11, 0.4);">
+            <div class="stat-label">Simulated Interventions</div>
+            <div class="stat-value" id="valThreatSimulated" style="color: #f59e0b;">0</div>
+            <div class="stat-sub">Dry-run preventions</div>
+          </div>
+          <div class="stat-card normal-card">
+            <div class="stat-label">Protected Processes</div>
+            <div class="stat-value" id="valThreatProtected">0</div>
+            <div class="stat-sub">Safe system allowlist & PID 1</div>
+          </div>
+        </div>
+
+        <!-- Configuration & Control Toolbar -->
+        <div style="padding: 18px 20px; border-bottom: 1px solid var(--border-color); background: rgba(17, 24, 39, 0.6); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px;">
+          <div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <label for="threatToggleEnabled" style="font-size: 12.5px; font-weight: 600; color: var(--text-primary); cursor: pointer;">Automated Response:</label>
+              <input type="checkbox" id="threatToggleEnabled" style="cursor: pointer; width: 16px; height: 16px;">
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <label for="threatToggleDryRun" style="font-size: 12.5px; font-weight: 600; color: var(--text-primary); cursor: pointer;">Dry-Run Mode:</label>
+              <input type="checkbox" id="threatToggleDryRun" checked style="cursor: pointer; width: 16px; height: 16px;">
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 12.5px; color: var(--text-secondary);">Consecutive Threshold:</span>
+              <input type="number" id="threatThresholdInput" min="2" max="10" value="3" style="width: 55px; padding: 4px 6px; background: var(--bg-tertiary); border: 1px solid var(--border-color); color: var(--text-primary); border-radius: 4px; font-weight: 600;">
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 12.5px; color: var(--text-secondary);">Observation Window:</span>
+              <input type="number" id="threatWindowInput" min="5" max="300" value="30" style="width: 65px; padding: 4px 6px; background: var(--bg-tertiary); border: 1px solid var(--border-color); color: var(--text-primary); border-radius: 4px; font-weight: 600;">
+              <span style="font-size: 11px; color: var(--text-muted);">sec</span>
+            </div>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn" id="btnSaveThreatConfig" style="background: var(--accent-cyan); color: #000; font-weight: 600; border-color: var(--accent-cyan);">💾 Apply Configuration</button>
+            <button class="btn" id="btnRefreshThreat">🔄 Refresh</button>
+          </div>
+        </div>
+
+        <!-- High-Risk Tracked Processes Table -->
+        <div style="padding: 20px;">
+          <h4 style="font-size: 13.5px; font-weight: 700; color: var(--text-primary); margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
+            <span>Current High-Risk Processes & Progression Tracking</span>
+            <span style="font-size: 12px; font-weight: normal; color: var(--text-muted);" id="threatTrackedCountText">0 processes tracked</span>
+          </h4>
+          <div class="table-container">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>PID</th>
+                  <th>Process Name</th>
+                  <th>Consecutive High-Risk</th>
+                  <th>Status</th>
+                  <th>Observation Window</th>
+                  <th>Action Result</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="threatProcessesTableBody">
+                <tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 24px;">No active processes currently exhibiting consecutive high-risk anomalies.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Interventions & Response History Table -->
+        <div style="padding: 0 20px 20px 20px;">
+          <h4 style="font-size: 13.5px; font-weight: 700; color: var(--text-primary); margin-bottom: 12px;">
+            Prevention Decision History & Action Log
+          </h4>
+          <div class="table-container">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>PID</th>
+                  <th>Process Name</th>
+                  <th>Consecutive Count</th>
+                  <th>Action Taken</th>
+                  <th>Mode</th>
+                  <th>Reason / Status</th>
+                  <th>Attack Progression</th>
+                  <th>Recovery</th>
+                </tr>
+              </thead>
+              <tbody id="threatHistoryTableBody">
+                <tr><td colspan="9" style="text-align: center; color: var(--text-muted); padding: 20px;">No threat prevention interventions recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
     </main>
   </div>
 
@@ -765,6 +893,39 @@
         </div>
       </div>
 
+    </div>
+  </div>
+
+  <!-- Attack Progression Timeline Modal -->
+  <div class="modal-backdrop" id="modalThreatTimeline">
+    <div class="modal-card" style="max-width: 780px;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <span style="font-size: 18px;">📈</span>
+          <span style="font-weight: 700; font-size: 16px;" id="modalThreatTitle">Sequential Attack Progression Timeline</span>
+        </div>
+        <button class="modal-close" id="btnCloseThreatModal" title="Close Modal">&times;</button>
+      </div>
+
+      <div style="margin-bottom: 16px; padding: 12px; background: var(--bg-tertiary); border-radius: 6px; border: 1px solid var(--border-color);">
+        <div style="display: flex; justify-content: space-between; font-size: 13px;">
+          <div><strong style="color: var(--text-secondary);">Target:</strong> <span id="modalThreatProc">-</span> (PID <span id="modalThreatPid">-</span>)</div>
+          <div><strong style="color: var(--text-secondary);">Consecutive Anomalies:</strong> <span id="modalThreatStreak" style="color: var(--anomaly-red); font-weight: 700;">-</span></div>
+          <div><strong style="color: var(--text-secondary);">Response Status:</strong> <span id="modalThreatStatus" style="font-weight: 700;">-</span></div>
+        </div>
+      </div>
+
+      <div id="modalThreatTimelineBody" style="display: flex; flex-direction: column; gap: 12px; max-height: 400px; overflow-y: auto; padding-right: 6px;">
+        <!-- Filled dynamically by dashboard.js -->
+      </div>
+
+      <div style="margin-top: 18px; display: flex; justify-content: space-between; align-items: center;">
+        <div id="modalThreatActionReason" style="font-size: 12px; color: var(--text-muted); max-width: 500px;"></div>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn" id="btnModalResumeThreat" style="display: none; background: #10b981; color: #000; font-weight: 700;">▶️ Resume Process</button>
+          <button class="btn" id="btnDismissThreatModal">Close</button>
+        </div>
+      </div>
     </div>
   </div>
 

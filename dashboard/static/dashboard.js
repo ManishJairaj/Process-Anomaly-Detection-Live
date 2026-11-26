@@ -1771,3 +1771,496 @@ setInterval(() => {
   }
 }, 5000);
 
+// =============================================================================
+// AUTOMATED THREAT PREVENTION CONTROLLER
+// =============================================================================
+
+const elThreatStatusBadge = document.getElementById('threatStatusBadge');
+const elThreatModeBadge = document.getElementById('threatModeBadge');
+const elThreatToggleEnabled = document.getElementById('threatToggleEnabled');
+const elThreatToggleDryRun = document.getElementById('threatToggleDryRun');
+const elThreatThresholdInput = document.getElementById('threatThresholdInput');
+const elThreatWindowInput = document.getElementById('threatWindowInput');
+const elBtnSaveThreatConfig = document.getElementById('btnSaveThreatConfig');
+const elBtnRefreshThreat = document.getElementById('btnRefreshThreat');
+const elThreatTrackedCountText = document.getElementById('threatTrackedCountText');
+const elThreatProcessesTableBody = document.getElementById('threatProcessesTableBody');
+const elThreatHistoryTableBody = document.getElementById('threatHistoryTableBody');
+
+// Threat Timeline Modal
+const elModalThreatTimeline = document.getElementById('modalThreatTimeline');
+const elModalThreatProc = document.getElementById('modalThreatProc');
+const elModalThreatPid = document.getElementById('modalThreatPid');
+const elModalThreatStreak = document.getElementById('modalThreatStreak');
+const elModalThreatStatus = document.getElementById('modalThreatStatus');
+const elModalThreatTimelineBody = document.getElementById('modalThreatTimelineBody');
+const elModalThreatActionReason = document.getElementById('modalThreatActionReason');
+const elBtnCloseThreatModal = document.getElementById('btnCloseThreatModal');
+const elBtnDismissThreatModal = document.getElementById('btnDismissThreatModal');
+const elBtnModalResumeThreat = document.getElementById('btnModalResumeThreat');
+
+// Threat Prevention Stat Counters
+const elValThreatActiveProcs = document.getElementById('valThreatActiveProcs');
+const elValThreatThresholdReached = document.getElementById('valThreatThresholdReached');
+const elValThreatSuspended = document.getElementById('valThreatSuspended');
+const elValThreatSimulated = document.getElementById('valThreatSimulated');
+const elValThreatProtected = document.getElementById('valThreatProtected');
+
+// In-memory cache of recent interventions keyed by index/timestamp to prevent serialization issues
+let cachedThreatHistoryEvents = [];
+
+function formatTimestamp(ts) {
+  if (!ts) return '-';
+  const d = new Date(ts * 1000);
+  return d.toLocaleTimeString();
+}
+
+async function fetchThreatPreventionStatus() {
+  try {
+    const res = await fetch('/api/threat_prevention/status');
+    if (!res.ok) return;
+    const data = await res.json();
+    renderThreatConfig(data.config);
+    renderThreatActiveProcesses(data.active_processes || []);
+    renderThreatHistory(data.recent_interventions || []);
+    updateThreatStatistics(data.active_processes || [], data.recent_interventions || [], data.config);
+  } catch (err) {
+    console.error("Error fetching threat prevention status:", err);
+  }
+}
+
+function updateThreatStatistics(activeProcs, history, cfg) {
+  if (elValThreatActiveProcs) elValThreatActiveProcs.textContent = activeProcs.length;
+  
+  let thresholdReachedCount = 0;
+  let suspendedCount = 0;
+  let simulatedCount = 0;
+  let protectedCount = 0;
+
+  activeProcs.forEach(p => {
+    if (p.is_threshold_reached) thresholdReachedCount++;
+    if (p.is_suspended) suspendedCount++;
+    if (p.action_taken === 'SIMULATED' || p.action_taken === 'SIMULATED_SUSPENSION') simulatedCount++;
+    if (p.action_taken && p.action_taken.startsWith('BLOCKED')) protectedCount++;
+  });
+
+  // Also check history for total interventions
+  history.forEach(h => {
+    if (h.is_suspended && !activeProcs.some(p => p.pid === h.pid && p.is_suspended)) {
+      suspendedCount++;
+    }
+    if ((h.action_taken === 'SIMULATED' || h.action_taken === 'SIMULATED_SUSPENSION') && !activeProcs.some(p => p.pid === h.pid && (p.action_taken === 'SIMULATED' || p.action_taken === 'SIMULATED_SUSPENSION'))) {
+      simulatedCount++;
+    }
+    if (h.action_taken && h.action_taken.startsWith('BLOCKED')) {
+      protectedCount++;
+    }
+  });
+
+  // Include protected entities from config allowlist and system PIDs if not already triggered in events
+  if (cfg) {
+    const allowlistCount = (cfg.allowlist || []).length;
+    const protectedPidsCount = (cfg.protected_pids || []).length;
+    protectedCount = Math.max(protectedCount, allowlistCount + protectedPidsCount);
+  }
+
+  if (elValThreatThresholdReached) elValThreatThresholdReached.textContent = thresholdReachedCount;
+  if (elValThreatSuspended) elValThreatSuspended.textContent = suspendedCount;
+  if (elValThreatSimulated) elValThreatSimulated.textContent = simulatedCount;
+  if (elValThreatProtected) elValThreatProtected.textContent = protectedCount;
+}
+
+// Tracking whether threat configuration inputs have unsaved user modifications
+let isThreatConfigDirty = false;
+
+function renderThreatConfig(cfg) {
+  if (!cfg) return;
+  if (elThreatStatusBadge) {
+    if (cfg.enabled) {
+      elThreatStatusBadge.textContent = 'ACTIVE ENFORCEMENT';
+      elThreatStatusBadge.style.background = 'rgba(239, 68, 68, 0.2)';
+      elThreatStatusBadge.style.color = 'var(--anomaly-red)';
+    } else {
+      elThreatStatusBadge.textContent = 'MONITORING ONLY';
+      elThreatStatusBadge.style.background = 'rgba(16, 185, 129, 0.2)';
+      elThreatStatusBadge.style.color = 'var(--normal-green)';
+    }
+  }
+
+  if (elThreatModeBadge) {
+    if (cfg.dry_run) {
+      elThreatModeBadge.textContent = 'DRY-RUN (SIMULATED)';
+      elThreatModeBadge.style.background = 'rgba(245, 158, 11, 0.2)';
+      elThreatModeBadge.style.color = '#f59e0b';
+    } else {
+      elThreatModeBadge.textContent = 'LIVE ENFORCEMENT';
+      elThreatModeBadge.style.background = 'rgba(239, 68, 68, 0.2)';
+      elThreatModeBadge.style.color = 'var(--anomaly-red)';
+    }
+  }
+
+  // Update inputs only if the user does NOT have pending edits and is not actively interacting
+  if (!isThreatConfigDirty) {
+    if (elThreatToggleEnabled && document.activeElement !== elThreatToggleEnabled) {
+      elThreatToggleEnabled.checked = !!cfg.enabled;
+    }
+    if (elThreatToggleDryRun && document.activeElement !== elThreatToggleDryRun) {
+      elThreatToggleDryRun.checked = !!cfg.dry_run;
+    }
+    if (elThreatThresholdInput && document.activeElement !== elThreatThresholdInput) {
+      elThreatThresholdInput.value = cfg.consecutive_threshold || 3;
+    }
+    if (elThreatWindowInput && document.activeElement !== elThreatWindowInput) {
+      elThreatWindowInput.value = cfg.observation_window_seconds || 30;
+    }
+  }
+}
+
+function renderThreatActiveProcesses(procs) {
+  if (!elThreatProcessesTableBody) return;
+  if (elThreatTrackedCountText) {
+    elThreatTrackedCountText.textContent = `${procs.length} process${procs.length === 1 ? '' : 'es'} with sequential anomalies`;
+  }
+
+  if (procs.length === 0) {
+    elThreatProcessesTableBody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 24px;">No active processes currently exhibiting consecutive high-risk anomalies.</td></tr>`;
+    return;
+  }
+
+  elThreatProcessesTableBody.innerHTML = procs.map(p => {
+    const isThreshold = p.is_threshold_reached;
+    const streakBadge = `<span class="badge-severity ${isThreshold ? 'severity-critical' : 'severity-high'}">${p.consecutive_count}/${p.threshold}</span>`;
+    
+    let statusBadge = `<span class="badge-status status-investigating">MONITORING</span>`;
+    if (p.is_suspended) {
+      statusBadge = `<span class="badge-status" style="background: rgba(239, 68, 68, 0.25); color: #ef4444; border: 1px solid #ef4444;">SUSPENDED (SIGSTOP)</span>`;
+    } else if (p.action_taken === 'SIMULATED') {
+      statusBadge = `<span class="badge-status" style="background: rgba(245, 158, 11, 0.25); color: #f59e0b; border: 1px solid #f59e0b;">SIMULATED</span>`;
+    } else if (p.action_taken === 'BLOCKED') {
+      statusBadge = `<span class="badge-status status-resolved">PROTECTED</span>`;
+    }
+
+    const actionBtn = p.is_suspended 
+      ? `<button class="btn btn-sm" onclick="resumeThreatProcess(${p.pid})" style="background: #10b981; color: #000; font-weight: 700;">▶️ Resume</button>`
+      : `<button class="btn btn-sm" onclick="viewThreatTimeline(${p.pid})">📈 Timeline</button>`;
+
+    return `
+      <tr>
+        <td style="font-family: var(--font-mono); font-weight: 600;">${p.pid}</td>
+        <td><strong>${escapeHtml(p.process_name)}</strong></td>
+        <td>${streakBadge}</td>
+        <td>${statusBadge}</td>
+        <td style="color: var(--text-secondary); font-size: 12px;">Last ${p.last_seen_seconds_ago}s ago (&le; ${p.window_seconds}s)</td>
+        <td style="font-size: 11.5px; max-width: 280px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(p.action_reason || '')}">
+          ${escapeHtml(p.action_reason || 'Analyzing sequence progression...')}
+        </td>
+        <td>
+          <div style="display: flex; gap: 6px;">
+            ${actionBtn}
+            <button class="btn btn-sm" onclick="viewThreatTimeline(${p.pid})">Progression</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderThreatHistory(events) {
+  if (!elThreatHistoryTableBody) return;
+  cachedThreatHistoryEvents = events || [];
+  if (cachedThreatHistoryEvents.length === 0) {
+    elThreatHistoryTableBody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: var(--text-muted); padding: 20px;">No threat prevention interventions recorded yet.</td></tr>`;
+    return;
+  }
+
+  elThreatHistoryTableBody.innerHTML = cachedThreatHistoryEvents.map((ev, idx) => {
+    let actBadge = `<span class="badge-status status-new">${escapeHtml(ev.action_taken || '')}</span>`;
+    if (ev.action_taken === 'SUSPENDED') {
+      actBadge = `<span class="badge-status" style="background: rgba(239, 68, 68, 0.3); color: #ef4444; font-weight: 700;">SUSPENDED</span>`;
+    } else if (ev.action_taken === 'SIMULATED_SUSPENSION' || ev.action_taken === 'SIMULATED') {
+      actBadge = `<span class="badge-status" style="background: rgba(245, 158, 11, 0.25); color: #f59e0b;">SIMULATED</span>`;
+    } else if (ev.action_taken && ev.action_taken.startsWith('BLOCKED')) {
+      actBadge = `<span class="badge-status status-resolved">BLOCKED</span>`;
+    }
+
+    const modeText = ev.dry_run ? '<span style="color: #f59e0b;">Dry-Run</span>' : '<span style="color: #ef4444; font-weight: 600;">Active</span>';
+    const recText = ev.is_suspended 
+      ? `<button class="btn btn-sm" onclick="resumeThreatProcess(${ev.pid})" style="background: #10b981; color: #000; font-weight: 600;">▶️ Resume</button>`
+      : (ev.resumed_at ? `<span style="color: #10b981; font-size: 11px;">Resumed ${formatTimestamp(ev.resumed_at)}</span>` : '<span style="color: var(--text-muted); font-size: 11px;">N/A</span>');
+
+    return `
+      <tr>
+        <td style="font-size: 11.5px; color: var(--text-secondary);">${formatTimestamp(ev.detected_at)}</td>
+        <td style="font-family: var(--font-mono);">${ev.pid}</td>
+        <td><strong>${escapeHtml(ev.process_name || 'unknown')}</strong></td>
+        <td><span class="badge-severity severity-critical">${ev.consecutive_count}/${ev.threshold}</span></td>
+        <td>${actBadge}</td>
+        <td>${modeText}</td>
+        <td style="font-size: 11px; max-width: 250px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(ev.reason || '')}">
+          ${escapeHtml(ev.reason || '')}
+        </td>
+        <td>
+          <button class="btn btn-sm" onclick="viewThreatHistoryTimelineByIndex(${idx})">View Steps</button>
+        </td>
+        <td>${recText}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+// Save Threat Configuration
+async function saveThreatConfiguration(silent = false) {
+  const payload = {
+    enabled: elThreatToggleEnabled ? elThreatToggleEnabled.checked : false,
+    dry_run: elThreatToggleDryRun ? elThreatToggleDryRun.checked : true,
+    consecutive_threshold: parseInt(elThreatThresholdInput ? elThreatThresholdInput.value : 3) || 3,
+    observation_window_seconds: parseInt(elThreatWindowInput ? elThreatWindowInput.value : 30) || 30
+  };
+
+  try {
+    const res = await fetch('/api/threat_prevention/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (res.ok) {
+      isThreatConfigDirty = false;
+      if (!silent) {
+        alert("Threat Prevention configuration updated successfully!");
+      }
+      fetchThreatPreventionStatus();
+    } else {
+      if (!silent) {
+        alert("Failed to update configuration: " + (data.error || "Unknown error"));
+      }
+    }
+  } catch (err) {
+    if (!silent) {
+      alert("Error saving configuration: " + err.message);
+    }
+  }
+}
+
+if (elBtnSaveThreatConfig) {
+  elBtnSaveThreatConfig.addEventListener('click', () => saveThreatConfiguration(false));
+}
+
+// Auto-save & track input changes so value is not lost during 3s periodic polling
+[elThreatThresholdInput, elThreatWindowInput].forEach(inp => {
+  if (inp) {
+    inp.addEventListener('focus', () => { isThreatConfigDirty = true; });
+    inp.addEventListener('input', () => { isThreatConfigDirty = true; });
+    inp.addEventListener('change', () => {
+      saveThreatConfiguration(true);
+    });
+  }
+});
+
+[elThreatToggleEnabled, elThreatToggleDryRun].forEach(tog => {
+  if (tog) {
+    tog.addEventListener('change', () => {
+      isThreatConfigDirty = true;
+      saveThreatConfiguration(true);
+    });
+  }
+});
+
+if (elBtnRefreshThreat) {
+  elBtnRefreshThreat.addEventListener('click', async () => {
+    // Clear dirty edit flag so fresh server values can populate
+    isThreatConfigDirty = false;
+    const origText = elBtnRefreshThreat.innerHTML;
+    elBtnRefreshThreat.innerHTML = '🔄 Refreshing...';
+    elBtnRefreshThreat.disabled = true;
+    try {
+      await fetchThreatPreventionStatus();
+      elBtnRefreshThreat.innerHTML = '✅ Refreshed';
+      setTimeout(() => {
+        elBtnRefreshThreat.innerHTML = origText;
+        elBtnRefreshThreat.disabled = false;
+      }, 700);
+    } catch (e) {
+      elBtnRefreshThreat.innerHTML = origText;
+      elBtnRefreshThreat.disabled = false;
+    }
+  });
+}
+
+// Resume Suspended Process Helper
+window.resumeThreatProcess = async function(pid) {
+  if (!confirm(`Are you sure you want to resume process PID ${pid} via SIGCONT?`)) return;
+  try {
+    const res = await fetch('/api/threat_prevention/resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid: pid, admin_user: "dashboard_admin" })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      alert(`Success: ${data.message || 'Process resumed via SIGCONT.'}`);
+      // Close modal if open for this PID
+      if (elModalThreatTimeline && elModalThreatPid && elModalThreatPid.textContent == pid) {
+        hideThreatModal();
+      }
+      fetchThreatPreventionStatus();
+    } else {
+      alert(`Error resuming process: ${data.error || 'Failed to resume'}`);
+    }
+  } catch (err) {
+    alert(`Request failed: ${err.message}`);
+  }
+};
+
+// View Attack Progression Timeline Modal
+window.viewThreatTimeline = async function(pid) {
+  try {
+    const res = await fetch(`/api/threat_prevention/timeline?pid=${pid}`);
+    if (res.ok) {
+      const data = await res.json();
+      showThreatModal(
+        data.process_name || 'unknown',
+        data.pid,
+        `${data.consecutive_count || 0}/${data.threshold || 3}`,
+        data.action_taken || (data.is_suspended ? 'SUSPENDED' : 'MONITORING'),
+        data.action_reason || '',
+        data.timeline || [],
+        data.is_suspended
+      );
+      return;
+    }
+  } catch (err) {
+    console.warn("Direct timeline fetch failed, checking history cache:", err);
+  }
+
+  // Fallback: look up in cached history events
+  const histEv = cachedThreatHistoryEvents.find(e => e.pid === pid);
+  if (histEv) {
+    showThreatModal(
+      histEv.process_name || 'unknown',
+      histEv.pid,
+      `${histEv.consecutive_count || 0}/${histEv.threshold || 3}`,
+      histEv.action_taken || 'INTERVENTION',
+      histEv.reason || '',
+      histEv.timeline || [],
+      histEv.is_suspended
+    );
+  } else {
+    alert("Could not load progression timeline for PID " + pid + ". (Process might have terminated or cleared)");
+  }
+};
+
+window.viewThreatHistoryTimelineByIndex = function(idx) {
+  try {
+    const ev = cachedThreatHistoryEvents[idx];
+    if (!ev) {
+      alert("Event details not found in cache.");
+      return;
+    }
+    showThreatModal(
+      ev.process_name || 'unknown',
+      ev.pid,
+      `${ev.consecutive_count}/${ev.threshold}`,
+      ev.action_taken || 'INTERVENTION',
+      ev.reason || '',
+      ev.timeline || [],
+      ev.is_suspended
+    );
+  } catch (err) {
+    console.error("Error opening history timeline by index:", err);
+  }
+};
+
+window.viewThreatHistoryTimeline = function(encodedJson) {
+  try {
+    const ev = JSON.parse(decodeURIComponent(encodedJson));
+    showThreatModal(
+      ev.process_name,
+      ev.pid,
+      `${ev.consecutive_count}/${ev.threshold}`,
+      ev.action_taken,
+      ev.reason,
+      ev.timeline || [],
+      ev.is_suspended
+    );
+  } catch (err) {
+    console.error("Error opening history timeline:", err);
+  }
+};
+
+function showThreatModal(procName, pid, streak, status, reason, steps, isSuspended) {
+  if (!elModalThreatTimeline) return;
+  if (elModalThreatProc) elModalThreatProc.textContent = procName;
+  if (elModalThreatPid) elModalThreatPid.textContent = pid;
+  if (elModalThreatStreak) elModalThreatStreak.textContent = streak;
+  if (elModalThreatStatus) elModalThreatStatus.textContent = status;
+  if (elModalThreatActionReason) elModalThreatActionReason.textContent = reason || '';
+
+  if (!elModalThreatTimelineBody) return;
+
+  if (!steps || steps.length === 0) {
+    elModalThreatTimelineBody.innerHTML = `<div style="color: var(--text-muted); font-size: 13px; text-align: center; padding: 24px;">No individual progression steps recorded yet.</div>`;
+  } else {
+    elModalThreatTimelineBody.innerHTML = steps.map((s, idx) => {
+      const stepSeverity = s.severity || 'HIGH';
+      const stepScore = typeof s.score === 'number' ? s.score.toFixed(4) : (typeof s.anomaly_score === 'number' ? s.anomaly_score.toFixed(4) : '1.0000');
+      const stepSyscalls = s.syscalls || (Array.isArray(s.seq) ? s.seq.join(' -> ') : '0 -> 0 -> 0');
+      const stepExpl = s.explanation || s.reason || s.severity_reason || 'Unseen high-risk execution sequence';
+      const stepTime = s.wall_time || (s.timestamp_ns ? s.timestamp_ns / 1e9 : null);
+
+      return `
+        <div style="padding: 12px; background: rgba(31, 41, 61, 0.7); border-left: 3px solid ${stepSeverity === 'CRITICAL' ? '#ef4444' : '#f59e0b'}; border-radius: 4px;">
+          <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+            <span style="font-weight: 700; color: var(--text-primary); font-size: 12.5px;">Step #${s.step || idx + 1}: ${escapeHtml(stepSeverity)} Severity (Score: ${stepScore})</span>
+            <span style="font-size: 11px; color: var(--text-muted);">${formatTimestamp(stepTime)}</span>
+          </div>
+          <div style="font-family: var(--font-mono); font-size: 12px; color: var(--accent-cyan); margin-bottom: 4px;">
+            ${escapeHtml(stepSyscalls)}
+          </div>
+          <div style="font-size: 11.5px; color: var(--text-secondary);">
+            ${escapeHtml(stepExpl)}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // Add .open class for backdrop and opacity
+  elModalThreatTimeline.classList.add('open');
+
+  if (elBtnModalResumeThreat) {
+    if (isSuspended) {
+      elBtnModalResumeThreat.style.display = 'inline-block';
+      elBtnModalResumeThreat.onclick = () => window.resumeThreatProcess(pid);
+    } else {
+      elBtnModalResumeThreat.style.display = 'none';
+      elBtnModalResumeThreat.onclick = null;
+    }
+  }
+}
+
+function hideThreatModal() {
+  if (elModalThreatTimeline) {
+    elModalThreatTimeline.classList.remove('open');
+  }
+}
+
+if (elBtnCloseThreatModal) {
+  elBtnCloseThreatModal.addEventListener('click', hideThreatModal);
+}
+if (elBtnDismissThreatModal) {
+  elBtnDismissThreatModal.addEventListener('click', hideThreatModal);
+}
+if (elModalThreatTimeline) {
+  elModalThreatTimeline.addEventListener('click', (e) => {
+    if (e.target === elModalThreatTimeline) {
+      hideThreatModal();
+    }
+  });
+}
+
+// Periodic refresh of Threat Prevention Status
+fetchThreatPreventionStatus();
+setInterval(fetchThreatPreventionStatus, 3000);
+
+

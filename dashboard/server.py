@@ -30,9 +30,11 @@ from urllib.parse import urlparse, parse_qs
 try:
     from dashboard.database import AlertDatabase, VALID_STATUSES, VALID_SEVERITIES, is_process_running_on_host
     from dashboard.severity import classify_severity, resolve_syscall_name, RULE_ENGINE_VERSION
+    from dashboard.threat_prevention import ThreatPreventionEngine
 except ImportError:
     from database import AlertDatabase, VALID_STATUSES, VALID_SEVERITIES, is_process_running_on_host
     from severity import classify_severity, resolve_syscall_name, RULE_ENGINE_VERSION
+    from threat_prevention import ThreatPreventionEngine
 
 # Configuration defaults
 DEFAULT_HOST = "127.0.0.1"
@@ -49,15 +51,17 @@ DEFAULT_DB_PATH = os.path.join(PROJECT_DIR, "data", "alerts.db")
 # Global instances
 MONITOR = None
 DB = None
+THREAT_ENGINE = None
 
 def get_syscall_name(sc_id):
     return resolve_syscall_name(sc_id)
 
 class DatasetMonitor:
     """Incrementally monitors and parses CSV output from the syscall detector."""
-    def __init__(self, csv_path, db=None, auto_start=True):
+    def __init__(self, csv_path, db=None, threat_engine=None, auto_start=True):
         self.csv_path = csv_path
         self.db = db
+        self.threat_engine = threat_engine
         self.lock = threading.Lock()
         self.last_pos = 0
         self.last_inode = None
@@ -229,6 +233,15 @@ class DatasetMonitor:
                 with self.lock:
                     for ev in new_events:
                         self._record_event(ev)
+
+                # Feed parsed events to independent Threat Prevention Engine
+                engine = self.threat_engine or THREAT_ENGINE
+                if engine:
+                    for ev in new_events:
+                        try:
+                            engine.process_event(ev)
+                        except Exception:
+                            pass
 
             # Persist alerts, checkpoints, and process aggregates in SQLite
             if self.db:
@@ -481,6 +494,38 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
         elif path == "/api/processes/top_ngrams":
             self.handle_get_process_top_ngrams(query)
 
+        # Threat Prevention Engine Endpoints
+        elif path == "/api/threat_prevention/status":
+            engine = MONITOR.threat_engine if MONITOR and MONITOR.threat_engine else THREAT_ENGINE
+            if engine:
+                self.send_json(engine.get_status())
+            else:
+                self.send_json({"error": "Threat engine not initialized"}, 500)
+        elif path == "/api/threat_prevention/history":
+            limit_str = query.get("limit", ["25"])[0]
+            offset_str = query.get("offset", ["0"])[0]
+            limit = int(limit_str) if limit_str.isdigit() else 25
+            offset = int(offset_str) if offset_str.isdigit() else 0
+            if DB and hasattr(DB, "get_threat_events"):
+                events = DB.get_threat_events(limit, offset)
+                self.send_json({"events": events, "count": len(events)})
+            else:
+                engine = MONITOR.threat_engine if MONITOR and MONITOR.threat_engine else THREAT_ENGINE
+                events = list(engine.response_history)[offset:offset+limit] if engine else []
+                self.send_json({"events": events, "count": len(events)})
+        elif path == "/api/threat_prevention/timeline":
+            pid_raw = query.get("pid", [None])[0]
+            pid_val = int(pid_raw) if pid_raw and pid_raw.isdigit() else None
+            engine = MONITOR.threat_engine if MONITOR and MONITOR.threat_engine else THREAT_ENGINE
+            if pid_val and engine:
+                data = engine.get_process_timeline(pid_val)
+                if data:
+                    self.send_json(data)
+                else:
+                    self.send_json({"error": "PID not found or has no high-risk activity"}, 404)
+            else:
+                self.send_json({"error": "Missing or invalid PID"}, 400)
+
         else:
             self.send_response(404)
             self.end_headers()
@@ -509,6 +554,12 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.handle_post_update_status()
         elif path == "/api/alert_history/update_notes":
             self.handle_post_update_notes()
+
+        # Threat Prevention Engine POST Endpoints
+        elif path == "/api/threat_prevention/config":
+            self.handle_post_threat_config()
+        elif path == "/api/threat_prevention/resume":
+            self.handle_post_threat_resume()
 
         else:
             self.send_response(404)
@@ -809,6 +860,66 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
         except Exception as e:
             self.send_json({"error": str(e)}, 500)
 
+    # ==========================================================================
+    # THREAT PREVENTION HANDLERS
+    # ==========================================================================
+    def handle_post_threat_config(self):
+        """Update threat prevention engine settings."""
+        engine = MONITOR.threat_engine if MONITOR and MONITOR.threat_engine else THREAT_ENGINE
+        if not engine:
+            self.send_json({"error": "Threat engine not available"}, 500)
+            return
+
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+            body = self.rfile.read(content_length)
+            data = json.loads(body.decode('utf-8'))
+
+            enabled = data.get("enabled")
+            dry_run = data.get("dry_run")
+            threshold = data.get("consecutive_threshold")
+            window = data.get("observation_window_seconds")
+            add_allowlist = data.get("add_to_allowlist")
+            remove_allowlist = data.get("remove_from_allowlist")
+
+            new_cfg = engine.update_config(
+                enabled=enabled,
+                dry_run=dry_run,
+                consecutive_threshold=threshold,
+                observation_window_seconds=window,
+                add_to_allowlist=add_allowlist,
+                remove_from_allowlist=remove_allowlist
+            )
+            self.send_json({"status": "ok", "config": new_cfg})
+        except Exception as e:
+            self.send_json({"error": str(e)}, 400)
+
+    def handle_post_threat_resume(self):
+        """Admin recovery: resume a suspended process via SIGCONT."""
+        engine = MONITOR.threat_engine if MONITOR and MONITOR.threat_engine else THREAT_ENGINE
+        if not engine:
+            self.send_json({"error": "Threat engine not available"}, 500)
+            return
+
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+            body = self.rfile.read(content_length)
+            data = json.loads(body.decode('utf-8'))
+            pid_raw = data.get("pid")
+            admin_user = data.get("admin_user", "security_admin")
+
+            if pid_raw is None or not str(pid_raw).isdigit():
+                self.send_json({"error": "Valid integer PID is required"}, 400)
+                return
+
+            res = engine.resume_process(int(pid_raw), admin_user)
+            if res.get("success"):
+                self.send_json(res)
+            else:
+                self.send_json(res, 400)
+        except Exception as e:
+            self.send_json({"error": str(e)}, 500)
+
     def serve_file(self, file_path, content_type):
         if not os.path.exists(file_path):
             self.send_response(404)
@@ -851,13 +962,17 @@ def find_initial_dataset():
     return os.path.join(PROJECT_DIR, "syscall_dataset.csv")
 
 def main():
-    global MONITOR, DB
+    global MONITOR, DB, THREAT_ENGINE
     import argparse
     parser = argparse.ArgumentParser(description="Real-Time Syscall Anomaly Monitoring Dashboard")
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"Host address (default: {DEFAULT_HOST})")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Port (default: {DEFAULT_PORT})")
     parser.add_argument("--dataset", default=None, help="Initial dataset CSV path to monitor")
     parser.add_argument("--db", default=None, help="Path to SQLite alerts database (default: data/alerts.db)")
+    parser.add_argument("--enable-threat-prevention", action="store_true", default=False, help="Enable automated threat prevention")
+    parser.add_argument("--disable-dry-run", action="store_true", default=False, help="Disable dry run mode (enables live process suspension)")
+    parser.add_argument("--threat-threshold", type=int, default=3, help="Consecutive high-risk anomaly threshold (default: 3)")
+    parser.add_argument("--threat-window", type=int, default=30, help="Observation time window in seconds (default: 30)")
     args = parser.parse_args()
 
     db_path = args.db if args.db else DEFAULT_DB_PATH
@@ -871,10 +986,18 @@ def main():
     print(f"Alert Database: {db_path}")
     print(f"Safety Mode  : Unprivileged Local Server (No root/sudo required)")
     print(f"Static Assets: {STATIC_DIR}")
+    print(f"Threat Engine: {'ENABLED' if args.enable_threat_prevention else 'DISABLED (Monitoring Only)'} | Mode: {'LIVE ENFORCEMENT' if args.disable_dry_run else 'DRY-RUN (Simulated)'} | Threshold: {args.threat_threshold} | Window: {args.threat_window}s")
     print("=" * 60)
 
     DB = AlertDatabase(db_path)
-    MONITOR = DatasetMonitor(dataset_path, db=DB)
+    THREAT_ENGINE = ThreatPreventionEngine(
+        db=DB,
+        enabled=args.enable_threat_prevention,
+        dry_run=not args.disable_dry_run,
+        consecutive_threshold=args.threat_threshold,
+        observation_window_seconds=args.threat_window
+    )
+    MONITOR = DatasetMonitor(dataset_path, db=DB, threat_engine=THREAT_ENGINE)
 
     HTTPServer.allow_reuse_address = True
     server = HTTPServer((args.host, args.port), DashboardHTTPHandler)

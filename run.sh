@@ -36,6 +36,10 @@ DASHBOARD_ONLY=0
 CHECK_ONLY=0
 QUIET_MODE=0
 DEMO_MODE=0
+ENABLE_THREAT_PREVENTION=1
+DISABLE_DRY_RUN=0
+THREAT_THRESHOLD=3
+THREAT_WINDOW=30
 
 # Process tracking variables (only processes started by this launcher)
 DASHBOARD_PID=""
@@ -360,15 +364,27 @@ echo ""
 echo "[INFO] Starting Web Dashboard on http://${DASHBOARD_HOST}:${DASHBOARD_PORT}/..."
 
 # If launcher is somehow executed as root, run dashboard as SUDO_USER if available
+DASHBOARD_CMD=(
+    "python3" "$PROJECT_DIR/dashboard/server.py"
+    "--host" "$DASHBOARD_HOST"
+    "--port" "$DASHBOARD_PORT"
+    "--dataset" "$OUTPUT_CSV"
+    "--db" "$DB_PATH"
+    "--threat-threshold" "$THREAT_THRESHOLD"
+    "--threat-window" "$THREAT_WINDOW"
+)
+if [ "$ENABLE_THREAT_PREVENTION" -eq 1 ]; then
+    DASHBOARD_CMD+=("--enable-threat-prevention")
+fi
+if [ "$DISABLE_DRY_RUN" -eq 1 ]; then
+    DASHBOARD_CMD+=("--disable-dry-run")
+fi
+
 if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
-    su - "$SUDO_USER" -c "python3 '$PROJECT_DIR/dashboard/server.py' --host '$DASHBOARD_HOST' --port '$DASHBOARD_PORT' --dataset '$OUTPUT_CSV' --db '$DB_PATH'" &
+    su - "$SUDO_USER" -c "${DASHBOARD_CMD[*]}" &
     DASHBOARD_PID=$!
 else
-    python3 "$PROJECT_DIR/dashboard/server.py" \
-        --host "$DASHBOARD_HOST" \
-        --port "$DASHBOARD_PORT" \
-        --dataset "$OUTPUT_CSV" \
-        --db "$DB_PATH" &
+    "${DASHBOARD_CMD[@]}" &
     DASHBOARD_PID=$!
 fi
 

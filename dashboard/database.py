@@ -239,6 +239,44 @@ class AlertDatabase:
                         );
                     """)
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_prec_ev_lookup ON process_recent_events(pid, process_name, id DESC);")
+
+                    # 7. Threat Prevention Events Table (Sequential High-Risk Anomaly Prevention)
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS threat_prevention_events (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            pid INTEGER NOT NULL,
+                            process_name TEXT NOT NULL,
+                            start_time INTEGER,
+                            consecutive_count INTEGER NOT NULL,
+                            threshold INTEGER NOT NULL,
+                            window_seconds INTEGER NOT NULL,
+                            detected_at REAL NOT NULL,
+                            timeline_json TEXT NOT NULL DEFAULT '[]',
+                            action_taken TEXT NOT NULL,
+                            action_status TEXT NOT NULL,
+                            reason TEXT NOT NULL,
+                            dry_run INTEGER NOT NULL DEFAULT 1,
+                            is_suspended INTEGER NOT NULL DEFAULT 0,
+                            suspended_at REAL,
+                            resumed_at REAL,
+                            resumed_by TEXT,
+                            admin_notes TEXT NOT NULL DEFAULT '',
+                            created_at TEXT NOT NULL,
+                            last_updated TEXT NOT NULL
+                        );
+                    """)
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_threat_pid ON threat_prevention_events(pid);")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_threat_detected ON threat_prevention_events(detected_at DESC);")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_threat_action ON threat_prevention_events(action_taken);")
+
+                    # 8. Threat Prevention Configuration Persistence Table
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS threat_prevention_config (
+                            key TEXT PRIMARY KEY,
+                            value_json TEXT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        );
+                    """)
             finally:
                 conn.close()
 
@@ -1174,5 +1212,125 @@ class AlertDatabase:
                         "total": r["normal_count"] + r["suspicious_count"]
                     })
                 return res
+            finally:
+                conn.close()
+
+    # =========================================================================
+    # Threat Prevention Storage Methods
+    # =========================================================================
+    def record_threat_event(self, record: Dict[str, Any]) -> int:
+        """Persist a new threat prevention intervention event into SQLite."""
+        import json
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self.lock:
+            conn = self.get_connection()
+            try:
+                with conn:
+                    cur = conn.cursor()
+                    timeline_str = json.dumps(record.get("timeline", []))
+                    cur.execute("""
+                        INSERT INTO threat_prevention_events (
+                            pid, process_name, start_time, consecutive_count, threshold,
+                            window_seconds, detected_at, timeline_json, action_taken,
+                            action_status, reason, dry_run, is_suspended, suspended_at,
+                            resumed_at, resumed_by, admin_notes, created_at, last_updated
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        int(record.get("pid", 0)),
+                        str(record.get("process_name", "unknown")),
+                        record.get("start_time"),
+                        int(record.get("consecutive_count", 0)),
+                        int(record.get("threshold", 3)),
+                        int(record.get("window_seconds", 30)),
+                        float(record.get("detected_at", time.time())),
+                        timeline_str,
+                        str(record.get("action_taken", "UNKNOWN")),
+                        str(record.get("action_status", "PENDING")),
+                        str(record.get("reason", "")),
+                        1 if record.get("dry_run", True) else 0,
+                        1 if record.get("is_suspended", False) else 0,
+                        record.get("suspended_at"),
+                        record.get("resumed_at"),
+                        record.get("resumed_by"),
+                        str(record.get("admin_notes", "")),
+                        now_iso,
+                        now_iso
+                    ))
+                    return cur.lastrowid
+            finally:
+                conn.close()
+
+    def record_process_recovery(self, pid: int, resumed_at: float, resumed_by: str) -> None:
+        """Updates the most recent suspended threat event for this PID to mark as resumed."""
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self.lock:
+            conn = self.get_connection()
+            try:
+                with conn:
+                    cur = conn.cursor()
+                    cur.execute("""
+                        UPDATE threat_prevention_events
+                        SET is_suspended = 0,
+                            resumed_at = ?,
+                            resumed_by = ?,
+                            last_updated = ?
+                        WHERE pid = ? AND is_suspended = 1
+                    """, (resumed_at, resumed_by, now_iso, int(pid)))
+            finally:
+                conn.close()
+
+    def get_threat_events(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
+        """Retrieve paginated threat prevention intervention events."""
+        import json
+        with self.lock:
+            conn = self.get_connection()
+            try:
+                cur = conn.cursor()
+                cur.execute("""
+                    SELECT * FROM threat_prevention_events
+                    ORDER BY id DESC
+                    LIMIT ? OFFSET ?
+                """, (limit, offset))
+                rows = [dict(r) for r in cur.fetchall()]
+                for r in rows:
+                    try:
+                        r["timeline"] = json.loads(r.get("timeline_json", "[]"))
+                    except Exception:
+                        r["timeline"] = []
+                return rows
+            finally:
+                conn.close()
+
+    def save_threat_config(self, config_dict: Dict[str, Any]) -> None:
+        """Persists threat prevention configuration into SQLite."""
+        import json
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self.lock:
+            conn = self.get_connection()
+            try:
+                with conn:
+                    cur = conn.cursor()
+                    cur.execute("""
+                        INSERT INTO threat_prevention_config (key, value_json, updated_at)
+                        VALUES ('active_config', ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            value_json = excluded.value_json,
+                            updated_at = excluded.updated_at
+                    """, (json.dumps(config_dict), now_iso))
+            finally:
+                conn.close()
+
+    def get_threat_config(self) -> Optional[Dict[str, Any]]:
+        """Retrieves persisted threat prevention configuration from SQLite."""
+        import json
+        with self.lock:
+            conn = self.get_connection()
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT value_json FROM threat_prevention_config WHERE key = 'active_config'")
+                row = cur.fetchone()
+                if row:
+                    return json.loads(row["value_json"])
+                return None
             finally:
                 conn.close()
